@@ -4,6 +4,10 @@ An OpenSubsonic music server that merges your local library with streaming servi
 
 It pairs with **mirage**, a fooyin fork that shows the server's library as if it were on your machine, and **caravan** (com.zakius.caravan), an Android Subsonic client romanized by roma. Both caravan and **dragoman** (com.zakius.dragoman), the YouTube Music app that was roma ytm until 2026-11-09, are built in [caravanserai](https://github.com/zakius/caravanserai).
 
+## The name
+
+An oasis is the place in the desert where the water is. oasis is the place where your actual music is. The names of the other projects follow from it. mirage is a client made to look and feel like a local library: a mirage shows an oasis where there isn't one. caravan is the mobile client, and it travels. dragoman was the interpreter who travelled with a caravan, and the app that translates non-Latin text. caravanserai was the roadside inn where a caravan rested, and it is the repository where caravan and dragoman rest.
+
 ## Status
 
 Early. oasis serves a local music library over the Subsonic API, so any Subsonic client works: Feishin, Symfonium, DSub, Supersonic, and others.
