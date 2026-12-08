@@ -76,3 +76,10 @@ services:
 ```
 
 `oasis worker --threads N` sets how many tasks a worker runs at once.
+
+## Why the workers stay Python
+
+A Rust port of the Subsonic read API and the scan (2026-11, not merged) answered the same, and much faster under
+concurrent load, but saved no memory or image size while Python still ran behind it. The workers' services
+(YouTube Music, Tidal, Qobuz, yt-dlp, romanization) have no Rust equivalent and keep Python anyway. So the API and
+the workers stay Python, and speed work goes into Python's slowest spots.
