@@ -481,7 +481,11 @@ def create(db: sqlite3.Connection):
     # A worker may change the tracks or their shared performance credits. Invalidate API caches in the same commit.
     for table in ("track", "credit", "audio_pair"):
         for event in ("insert", "update", "delete"):
-            db.execute(f"create trigger if not exists song_revision_{table}_{event} after {event} on {table} "
+            change = event
+            if table == "track" and event == "update":
+                # Only what song_details and credits_of read. Enrichment updates credits_at even on a miss.
+                change = "update of id, ref, isrc, genres, genre, mb_recording, album_artist, album_by, artist_id"
+            db.execute(f"create trigger if not exists song_revision_{table}_{event} after {change} on {table} "
                        "begin update song_revision set revision = revision + 1; end")
     db.execute("create index if not exists track_release on track(mb_release)")
     db.execute("create index if not exists track_group on track(mb_release_group)")
