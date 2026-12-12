@@ -4,7 +4,7 @@ from starlette.testclient import TestClient
 
 from conftest import app_for, call, make_track
 from oasis.config import Config
-from oasis import musicbrainz
+from oasis import accounts, musicbrainz
 from oasis.enrich import Enrichment
 from oasis.db import connect
 from oasis.scan import scan
@@ -92,6 +92,26 @@ def test_a_member_only_credited_on_songs_has_an_artist_page(client):
     assert page["name"] == "Dave Grohl" and [a["name"] for a in page["album"]] == ["Songs"]
 
 
+def test_song_details_follow_other_connections_and_keep_users_and_spellings_separate(client):
+    fill(client)
+    db = client.app.state.oasis.connect()
+    id = song_named(client, "Run")["id"]
+    db.execute("update track set isrc = 'NEW' where id = ?", (id,))
+    assert song_named(client, "Run")["isrc"] == ["NEW"]
+    db.execute("update credit set name = 'Singer' where track_id = ? and name = 'Gura'", (id,))
+    assert song_named(client, "Run")["artists"][0]["name"] == "Singer"
+    db.execute("insert into spelling values ('Singer', 'SINGER')")
+    assert song_named(client, "Run")["artists"][0]["name"] == "SINGER"
+    db.execute("delete from spelling")
+    assert song_named(client, "Run")["artists"][0]["name"] == "Singer"
+
+    accounts.create(db, "bob", "pw")
+    accounts.add_app(db, "bob", "tests", "other")
+    db.execute("insert into stat(user, id, play_count) values ('admin', ?, 7)", (id,))
+    assert call(client, "getSong", id=id)["song"]["playCount"] == 7
+    assert call(client, "getSong", id=id, u="bob", p="other")["song"]["playCount"] == 0
+
+
 def test_credits_survive_rescans_and_files_without_musicbrainz_use_their_tags(client, library):
     fill(client)
     scan(client.app.state.oasis.connect(), [library])  # writing the tags changed the file
@@ -125,6 +145,8 @@ def test_one_performance_entered_twice_in_musicbrainz_shares_its_credits_but_not
     assert "Nate Mendel (bass)" in mutagen.File(first).tags["PERFORMER"]  # filled first, extended when the other came
     assert "Dave Grohl (guitar)" in mutagen.File(second).tags["PERFORMER"]
     assert mutagen.File(first).tags["COMPOSER"] == ["Someone Already Tagged"]
+    db.execute("delete from audio_pair")
+    assert "Nate Mendel" not in {c["artist"]["name"] for c in call(client, "getSong", id=run["id"])["song"]["contributors"]}
 
 
 def test_a_tagged_performer_and_the_same_audios_musicbrainz_performer_of_that_name_list_once(client, library):

@@ -306,6 +306,8 @@ create table if not exists answer(question text primary key, answer text not nul
 create table if not exists indexer_error(indexer int primary key, at real not null, error text not null);  -- each Prowlarr indexer's last failed search
 create table if not exists pace(service text primary key, next real not null, held real not null);  -- rate limits (see pace.py)
 create table if not exists pace_search(service text primary key, until real not null);
+create table if not exists song_revision(id integer primary key, revision integer not null);
+insert or ignore into song_revision values (1, 0);
 """
 
 
@@ -476,6 +478,11 @@ def create(db: sqlite3.Connection):
     """SCHEMA's tables, with the columns an older oasis's lack (migrate) and the indexes on those."""
     db.executescript(SCHEMA)
     migrate(db)
+    # A worker may change the tracks or their shared performance credits. Invalidate API caches in the same commit.
+    for table in ("track", "credit", "audio_pair"):
+        for event in ("insert", "update", "delete"):
+            db.execute(f"create trigger if not exists song_revision_{table}_{event} after {event} on {table} "
+                       "begin update song_revision set revision = revision + 1; end")
     db.execute("create index if not exists track_release on track(mb_release)")
     db.execute("create index if not exists track_group on track(mb_release_group)")
     db.execute("create index if not exists track_recording on track(mb_recording)")  # songs nothing can play, by their recording

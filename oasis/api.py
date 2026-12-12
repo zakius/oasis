@@ -236,9 +236,9 @@ OASIS_FIELDS = {"oasisWanted", "oasisWantedError", "oasisMix", "oasisShelf", "oa
                 "oasisMachineTranslation"}
 
 
-def describe(db, payload: dict, *, oasis: bool, playable_only: bool) -> dict:
+def describe(db, payload: dict, details, *, oasis: bool, playable_only: bool) -> dict:
     """Filter the response for the client's extensions while collecting songs and albums to describe. Songs
-    have no nested fields until describe_songs adds credits and genres."""
+    have no nested fields until their credits and genres are added."""
     songs, albums = [], []
 
     def walk(value):
@@ -258,7 +258,7 @@ def describe(db, payload: dict, *, oasis: bool, playable_only: bool) -> dict:
 
     payload = walk(payload)
     if songs:
-        describe_songs(db, songs)
+        details.add(db, songs)
     if albums:
         describe_albums(db, albums)
     respell(db, payload)
@@ -321,15 +321,43 @@ def album_artist_of(track) -> tuple[list[dict], str | None]:
     return [{"id": track["artist_id"] if name == track["album_artist"] else tracks.name_id(name), "name": name}], name
 
 
-def describe_songs(db, songs: list[dict]):
-    """Adds to each song its artists and album artists with their own ids, the other contributors by role, composers,
-    ISRCs and genres."""
-    ids = list({s["id"] for s in songs})
+class SongDetails:
+    """Only credits and track metadata are shared. Each user's stats and playability always come from this request."""
+    LIMIT = 16384
+
+    def __init__(self):
+        self.cache = (None, {})
+
+    def add(self, db, songs):
+        revision = db.execute("select revision from song_revision").fetchone()[0]
+        seen, cached = self.cache
+        if len(songs) > self.LIMIT:
+            cached = {}
+        elif seen != revision or len(cached) + len(songs) > self.LIMIT:
+            cached = {}
+            self.cache = revision, cached  # in-flight requests keep their own generation
+        ids = list({s["id"] for s in songs if s["id"] not in cached})
+        if ids:
+            cached.update(song_details(db, ids))
+        for s in songs:
+            s.update(cached[s["id"]])
+            # Spelling and romanization edit these names in the response.
+            for field in ("artists", "albumArtists"):
+                if field in s:
+                    s[field] = [a.copy() for a in s[field]]
+            if "contributors" in s:
+                s["contributors"] = [dict(c, artist=c["artist"].copy()) for c in s["contributors"]]
+
+
+def song_details(db, ids: list[str]) -> dict[str, dict]:
+    """Artists and album artists with their own ids, other contributors by role, composers, ISRCs and genres."""
+    details = {}
     credits = credits_of(db, ids)
     tracks = {r["id"]: r for r in db.execute(f"select id, isrc, genres, genre, mb_recording, album_artist, album_by, artist_id from track "
                                               f"where id in ({','.join('?' * len(ids))})", ids)}
-    for s in songs:
-        mine, track = credits.get(s["id"], []), tracks.get(s["id"])
+    for id in ids:
+        s = details[id] = {}
+        mine, track = credits.get(id, []), tracks.get(id)
         artists, display = people(mine, "artist")
         album_artists, display_album = people(mine, "albumartist") if any(c["role"] == "albumartist" for c in mine) else album_artist_of(track)
         contributors = [clean({"role": c["role"], "subRole": c["sub_role"], "artist": {"id": c["artist_id"], "name": c["name"]}})
@@ -341,6 +369,7 @@ def describe_songs(db, songs: list[dict]):
         if track is not None:
             s.update(clean({"isrc": track["isrc"].split("; ") if track["isrc"] else None, "musicBrainzId": track["mb_recording"],
                             "genres": genre_list(track)}))
+    return details
 
 
 def describe_albums(db, albums: list[dict]):
@@ -493,6 +522,7 @@ class Api:
 
     def __init__(self, oasis):
         self.oasis = oasis
+        self.details = SongDetails()
 
     def _authenticate(self, db, p: Params) -> str:
         """The user an app password signs in, given with the user's name (u, with t and s or with p) or alone as an API key
@@ -1459,7 +1489,7 @@ def routes(oasis) -> list[Route]:
                     return result
                 if p.missing:
                     result = api._unplayable(db, user, result)
-                result = describe(db, result, oasis=p.oasis, playable_only=not p.missing or method in LIBRARY_LISTS)
+                result = describe(db, result, api.details, oasis=p.oasis, playable_only=not p.missing or method in LIBRARY_LISTS)
                 mode = p.get("romanization")
                 return respond(fmt, romanized(result, mode, latin.curated(db) if mode in ("both", "latin") else None))
             except Fail as e:
