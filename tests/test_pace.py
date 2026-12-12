@@ -64,3 +64,43 @@ def test_a_service_held_by_one_process_holds_every_process(tmp_path):
     with pytest.raises(OSError, match="skipped"):
         pace.hold("burst", 60)
         pace.take_turn("burst", 1, 5)
+
+
+def test_newest_search_takes_the_next_turn_even_if_a_lookup_wakes_first(tmp_path, monkeypatch):
+    path = tmp_path / "oasis.db"
+    db = connect(path)
+    pace.path = path
+    now = 100
+    monkeypatch.setattr(time, "time", lambda: now)
+    pace.wait_turn("service", 1)
+
+    def wake(seconds):
+        nonlocal now
+        now += seconds
+        if now == 101:
+            # The worker waiting for the newest query hasn't woken up yet.
+            db.execute("insert or replace into pace_search values ('service', 103)")
+        elif now == 102:
+            pace.wait_turn("service", 1, priority_until=103)
+
+    monkeypatch.setattr(time, "sleep", wake)
+    pace.wait_turn("service", 1, priority_until=102)
+    assert now == 103
+    assert not db.execute("select 1 from pace_search").fetchone()
+
+
+def test_a_search_on_a_dead_worker_can_only_delay_lookups_until_its_deadline(tmp_path, monkeypatch):
+    path = tmp_path / "oasis.db"
+    db = connect(path)
+    pace.path = path
+    db.execute("insert into pace_search values ('service', 101)")
+    now = 100
+
+    def wake(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(time, "time", lambda: now)
+    monkeypatch.setattr(time, "sleep", wake)
+    pace.wait_turn("service", 2)
+    assert now == 101

@@ -1,5 +1,6 @@
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,6 +16,21 @@ SEARCH_ITEM = {
 }
 # Same song as the local "Beta - One" (2 s long), as YouTube Music would list it.
 DUPLICATE = {"videoId": "vid2", "title": "one", "artists": [{"name": "Beta"}], "album": None, "duration_seconds": 3}
+
+
+def test_offline_start_and_first_player_request(tmp_path, monkeypatch):
+    def offline():
+        raise OSError("offline")
+
+    monkeypatch.setattr("ytmusicapi.YTMusic", offline)
+    music = ytm_module.YouTubeMusic(tmp_path)
+    with pytest.raises(OSError, match="offline"):
+        _ = music.visitor
+    client = SimpleNamespace(headers={"X-Goog-Visitor-Id": "visitor"})
+    monkeypatch.setattr("ytmusicapi.YTMusic", lambda: client)
+    assert music.visitor == "visitor"
+    with music.anonymous() as api:
+        assert api is client
 
 
 class FakeYtm:

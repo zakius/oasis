@@ -305,6 +305,9 @@ create table if not exists sign_in(  -- each user's sign-ins under way: Tidal's 
 create table if not exists answer(question text primary key, answer text not null, expires real not null);  -- see recommend.py's answer
 create table if not exists indexer_error(indexer int primary key, at real not null, error text not null);  -- each Prowlarr indexer's last failed search
 create table if not exists pace(service text primary key, next real not null, held real not null);  -- rate limits (see pace.py)
+create table if not exists pace_search(service text primary key, until real not null);
+create table if not exists song_revision(id integer primary key, revision integer not null);
+insert or ignore into song_revision values (1, 0);
 """
 
 
@@ -471,16 +474,35 @@ def migrate(db: sqlite3.Connection):
     current.close()
 
 
+# The track fields cached by api.song_details. credits_of also uses ref to find other releases of the same audio.
+SONG_DETAIL_COLUMNS = ("id", "isrc", "genres", "genre", "mb_recording", "album_artist", "album_by", "artist_id")
+
+
 def create(db: sqlite3.Connection):
     """SCHEMA's tables, with the columns an older oasis's lack (migrate) and the indexes on those."""
     db.executescript(SCHEMA)
     migrate(db)
+    # A worker may change the tracks or their shared performance credits. Invalidate API caches in the same commit.
+    with transaction(db):
+        # Replace this trigger atomically when a new server starts with a different set of cached fields.
+        db.execute("drop trigger if exists song_revision_track_update")
+        for table in ("track", "credit", "audio_pair"):
+            for event in ("insert", "update", "delete"):
+                condition = ""
+                if table == "track" and event == "update":
+                    # Seeing an unchanged stream again still runs tracks.remember's upsert.
+                    fields = ("ref", *SONG_DETAIL_COLUMNS)
+                    condition = "when " + " or ".join(f"old.{k} is not new.{k}" for k in fields)
+                db.execute(f"create trigger if not exists song_revision_{table}_{event} after {event} on {table} {condition} "
+                           "begin update song_revision set revision = revision + 1; end")
     db.execute("create index if not exists track_release on track(mb_release)")
     db.execute("create index if not exists track_group on track(mb_release_group)")
     db.execute("create index if not exists track_recording on track(mb_recording)")  # songs nothing can play, by their recording
     # The library's albums and artists, listed without reading the streaming tracks beside them (api.py's ALBUMS and ARTISTS)
     db.execute("create index if not exists track_library_album on track(library, album_id)")
     db.execute("create index if not exists track_library_artist on track(library, artist_id)")
+    # Paged song lists otherwise sort the entire library for every page. Keep track_library_artist's order for ties.
+    db.execute("create index if not exists track_library_song on track(library, album_artist, album, disc_no, track_no, artist_id) where library = 1")
 
 
 # What a database from any older oasis needs, in order, each time a process first connects to it; each step does

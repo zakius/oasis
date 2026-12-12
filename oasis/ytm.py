@@ -10,6 +10,7 @@ import time
 from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -137,13 +138,17 @@ class YouTubeMusic:
         from ytmusicapi import YTMusic
         self.cache = cache
         self.cache.mkdir(parents=True, exist_ok=True)
-        self.idle = [YTMusic()]  # anonymous clients not in use (see anonymous)
+        self.idle: list[YTMusic] = []  # YTMusic fetches a visitor id, so even the first client waits until we're asked
         self.calls = threading.BoundedSemaphore(ANONYMOUS)
         self.clients: dict[str, YTMusic] = {}
-        self.visitor = self.idle[0].headers.get("X-Goog-Visitor-Id")
         self.account_lock = threading.Lock()  # the signed-in clients', one call at a time
         self.locks = defaultdict(threading.Lock)
         self.streams: dict[str, Stream] = {}
+
+    @cached_property
+    def visitor(self):
+        with self.anonymous() as api:
+            return api.headers.get("X-Goog-Visitor-Id")
 
     @contextmanager
     def anonymous(self):

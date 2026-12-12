@@ -196,6 +196,17 @@ def spelled_client(tmp_path, streams):
     return db, client
 
 
+def test_remembering_the_same_stream_keeps_cached_song_details(tmp_path):
+    db = connect(tmp_path / "oasis.db")
+    track = stream("a1", "Artist", "Song")
+    remember(db, track)
+    before = db.execute("select revision from song_revision").fetchone()[0]
+    remember(db, track)
+    assert db.execute("select revision from song_revision").fetchone()[0] == before
+    remember(db, {**track, "album_by": "Guest"})
+    assert db.execute("select revision from song_revision").fetchone()[0] == before + 1
+
+
 def test_spellings_of_one_name_are_one_artist_under_the_accented_one_on_a_tie(tmp_path):
     plain, accented = "Agnieszka Chylinska", "Agnieszka Chylińska"
     db, client = spelled_client(tmp_path, [stream("a1", accented, "Zero"), stream("a2", accented, "Hand"),

@@ -6,6 +6,7 @@ behind it. Missing tags are written into the files, so other players see the sam
 Files without MusicBrainz ids get their credits from their own tags."""
 import json
 import logging
+import sqlite3
 import time
 
 from . import musicbrainz
@@ -182,13 +183,15 @@ def store(db, track_id: str, credits: list[dict], source: str):
                      c["position"], c["joinphrase"], source) for c in credits])
 
 
-def credits_of(db, track_ids: list[str]) -> dict[str, list[dict]]:
+def credits_of(db, track_ids: list[str]) -> dict[str, list[sqlite3.Row | dict]]:
     """Each track's credits: MusicBrainz's when it has them, else the file's tags; plus the performance credits
     MusicBrainz has for other releases of the same audio (performance_credits)."""
     marks = ",".join("?" * len(track_ids))
     found = {}
-    for r in db.execute(f"select * from credit where track_id in ({marks}) order by position", track_ids):
-        found.setdefault(r["track_id"], {}).setdefault(r["source"], []).append(dict(r))
+    rows = db.execute(f"select role, name, artist_id, sub_role, joinphrase, mbid, track_id, source from credit "
+                      f"where track_id in ({marks}) order by position", track_ids)
+    for r in rows:
+        found.setdefault(r["track_id"], {}).setdefault(r["source"], []).append(r)
     refs = db.execute(f"select id, ref from track where id in ({marks})", track_ids).fetchall()
     same = same_audio_of(db, [ref for _, ref in refs])
     mine = {}

@@ -31,7 +31,7 @@ class MusicBrainz:
         self.catalogues, self.songs, self.artists, self.found, self.releases, self.asked, self.info = {}, {}, [], [], {}, [], {}
         self.pseudo = {}  # artist -> its pseudo-releases
 
-    def __call__(self, url, db=None, keep=0):
+    def __call__(self, url, db=None, keep=0, *, priority_until=0):
         self.asked.append(url)
         path, query = url.removeprefix(musicbrainz.MB).split("?", 1)
         q = dict(urllib.parse.parse_qsl(query))
@@ -741,7 +741,7 @@ def test_search3_answers_without_musicbrainz_when_it_is_slow(client, mb, monkeyp
     kenshi(mb)
     answered = threading.Event()
 
-    def slow(url, db=None, keep=0):
+    def slow(url, db=None, keep=0, *, priority_until=0):
         answered.wait(10)
         return mb(url, db, keep)
     monkeypatch.setattr(musicbrainz, "get", slow)

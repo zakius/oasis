@@ -6,6 +6,7 @@ import logging
 import re
 import time
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import parse_qsl
 from xml.etree.ElementTree import Element, tostring
@@ -18,7 +19,8 @@ from starlette.routing import Route
 
 from . import accounts, acquire, artists, cover, lastfm, latin, lyrics, missing, mixes, musicbrainz, playlists, romanize, sources, tracks, transcode, translate, upload, youtube, ytm
 from .credits import credits_of, people
-from .db import as_user, set_stat
+from .db import SONG_DETAIL_COLUMNS, as_user, set_stat
+from .musicbrainz import FIND_WAIT
 from .playlists import RADIO, is_radio, set_entries, touch
 from .recommend import PERIOD, PERIODS, SOURCES, STATIONS
 from .text import fold
@@ -66,8 +68,6 @@ ARTIST_ID_PARAMS = ("id", "artistId")
 MOVED_PARAMS = (*SONG_ID_PARAMS, "albumId", "artistId")
 FIND_FROM = 3  # characters a search needs before MusicBrainz is asked too
 YTM_SEARCH = 50  # YouTube Music songs a search asks for at most
-FIND_WAIT = 3  # seconds a search waits for MusicBrainz, from its start: free, it answers a search's two requests in about 2;
-               # busy (503) or behind other requests, in up to a minute
 SIMILAR_WAIT = 6  # seconds getSimilarSongs waits for its slowest source: YouTube Music answers in about 2, Last.fm in up to 6
 ANSWER_MORE = 2  # seconds an answer may take beyond what a task waits itself, to come back from a worker
 WARM = 3  # songs at the head of a radio or similar songs: the first from YouTube is readied before a client asks (youtube.warm)
@@ -170,15 +170,6 @@ def song(r) -> dict:
     })
 
 
-def playable_only(value):
-    """value without the songs nothing can play, for clients that didn't ask for them (Params.missing)."""
-    if isinstance(value, dict):
-        return {k: playable_only(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [playable_only(v) for v in value if not (isinstance(v, dict) and v.get("playable") is False)]
-    return value
-
-
 def with_hidden(old: list[tuple[str, bool]], new: list[str]) -> list[str]:
     """A playlist's new entries from a client, with the entries it doesn't see (entries_of) kept: each after the song
     it followed, if still there, else at the end. old: the entries as (track id, hidden)."""
@@ -246,32 +237,29 @@ OASIS_FIELDS = {"oasisWanted", "oasisWantedError", "oasisMix", "oasisShelf", "oa
                 "oasisMachineTranslation"}
 
 
-def plain(value):
-    """value without the oasis extension's fields, for clients that didn't ask for them."""
-    if isinstance(value, dict):
-        return {k: plain(v) for k, v in value.items() if k not in OASIS_FIELDS}
-    return [plain(v) for v in value] if isinstance(value, list) else value
-
-
-def describe(db, payload: dict) -> dict:
-    """Adds to every song and album in a response what OpenSubsonic clients show beyond the basics: each artist and
-    album artist with their own id, the other contributors by role, ISRCs, labels, release types and genres."""
+def describe(db, payload: dict, details, *, oasis: bool, playable_only: bool) -> dict:
+    """Filter the response for the client's extensions while collecting songs and albums to describe. Songs
+    have no nested fields until their credits and genres are added."""
     songs, albums = [], []
 
     def walk(value):
-        if isinstance(value, dict):
-            if value.get("mediaType") == "song":
-                songs.append(value)
-            elif value.get("isDir") and str(value.get("id", "")).startswith(IDS["album"]):
-                albums.append(value)
-            for v in value.values():
-                walk(v)
-        elif isinstance(value, list):
-            for v in value:
-                walk(v)
-    walk(payload)
+        if isinstance(value, list):
+            return [walk(v) for v in value if not (playable_only and isinstance(v, dict) and v.get("playable") is False)]
+        if not isinstance(value, dict):
+            return value
+        if value.get("mediaType") == "song":
+            if not oasis:
+                value = {k: v for k, v in value.items() if k not in OASIS_FIELDS}
+            songs.append(value)
+            return value
+        value = {k: walk(v) for k, v in value.items() if oasis or k not in OASIS_FIELDS}
+        if value.get("isDir") and str(value.get("id", "")).startswith(IDS["album"]):
+            albums.append(value)
+        return value
+
+    payload = walk(payload)
     if songs:
-        describe_songs(db, songs)
+        details.add(db, songs)
     if albums:
         describe_albums(db, albums)
     respell(db, payload)
@@ -279,6 +267,10 @@ def describe(db, payload: dict) -> dict:
 
 
 ARTIST_TEXT = ("artist", "albumArtist", "displayArtist", "displayAlbumArtist")
+
+
+def song_artists(song):
+    return [*song.get("artists", []), *song.get("albumArtists", []), *(c["artist"] for c in song.get("contributors", []))]
 
 
 def respell(db, payload):
@@ -297,6 +289,14 @@ def respell(db, payload):
 
     def walk(value):
         if isinstance(value, dict):
+            if value.get("mediaType") == "song":
+                for k in ARTIST_TEXT:
+                    if k in value:
+                        value[k] = spelled(value[k])
+                for a in song_artists(value):
+                    if str(a.get("id", "")).startswith(IDS["artist"]):
+                        a["name"] = spelled(a["name"])
+                return
             for k, v in value.items():
                 if isinstance(v, str) and (k in ARTIST_TEXT or k == "name" and str(value.get("id", "")).startswith(IDS["artist"])):
                     value[k] = spelled(v)
@@ -322,15 +322,43 @@ def album_artist_of(track) -> tuple[list[dict], str | None]:
     return [{"id": track["artist_id"] if name == track["album_artist"] else tracks.name_id(name), "name": name}], name
 
 
-def describe_songs(db, songs: list[dict]):
-    """Adds to each song its artists and album artists with their own ids, the other contributors by role, composers,
-    ISRCs and genres."""
-    ids = list({s["id"] for s in songs})
+class SongDetails:
+    """Only credits and track metadata are shared. Each user's stats and playability always come from this request."""
+    LIMIT = 16384
+
+    def __init__(self):
+        self.cache = (None, {})
+
+    def add(self, db, songs):
+        revision = db.execute("select revision from song_revision").fetchone()[0]
+        seen, cached = self.cache
+        if len(songs) > self.LIMIT:
+            cached = {}
+        elif seen != revision or len(cached) + len(songs) > self.LIMIT:
+            cached = {}
+            self.cache = revision, cached  # in-flight requests keep their own generation
+        ids = list({s["id"] for s in songs if s["id"] not in cached})
+        if ids:
+            cached.update(song_details(db, ids))
+        for s in songs:
+            s.update(cached[s["id"]])
+            # Spelling and romanization edit these names in the response.
+            for field in ("artists", "albumArtists"):
+                if field in s:
+                    s[field] = [a.copy() for a in s[field]]
+            if "contributors" in s:
+                s["contributors"] = [dict(c, artist=c["artist"].copy()) for c in s["contributors"]]
+
+
+def song_details(db, ids: list[str]) -> dict[str, dict]:
+    """Artists and album artists with their own ids, other contributors by role, composers, ISRCs and genres."""
+    details = {}
     credits = credits_of(db, ids)
-    tracks = {r["id"]: r for r in db.execute(f"select id, isrc, genres, genre, mb_recording, album_artist, album_by, artist_id from track "
+    tracks = {r["id"]: r for r in db.execute(f"select {', '.join(SONG_DETAIL_COLUMNS)} from track "
                                               f"where id in ({','.join('?' * len(ids))})", ids)}
-    for s in songs:
-        mine, track = credits.get(s["id"], []), tracks.get(s["id"])
+    for id in ids:
+        s = details[id] = {}
+        mine, track = credits.get(id, []), tracks.get(id)
         artists, display = people(mine, "artist")
         album_artists, display_album = people(mine, "albumartist") if any(c["role"] == "albumartist" for c in mine) else album_artist_of(track)
         contributors = [clean({"role": c["role"], "subRole": c["sub_role"], "artist": {"id": c["artist_id"], "name": c["name"]}})
@@ -342,6 +370,7 @@ def describe_songs(db, songs: list[dict]):
         if track is not None:
             s.update(clean({"isrc": track["isrc"].split("; ") if track["isrc"] else None, "musicBrainzId": track["mb_recording"],
                             "genres": genre_list(track)}))
+    return details
 
 
 def describe_albums(db, albums: list[dict]):
@@ -394,7 +423,7 @@ def romanized(payload: dict, mode: str | None, curated=None) -> dict:
             put(value, "album", title, artist, title_of=True)
             for field in ("artist", "displayArtist", "displayAlbumArtist", "displayComposer"):
                 put(value, field, title, album)
-            for a in [*value.get("artists", []), *value.get("albumArtists", []), *(c["artist"] for c in value.get("contributors", []))]:
+            for a in song_artists(value):
                 put(a, "name", title, album)
             return
         if key == "release" and "track" in value:  # lookupDisc's
@@ -494,6 +523,10 @@ class Api:
 
     def __init__(self, oasis):
         self.oasis = oasis
+        self.details = SongDetails()
+        # Playlist sync repeatedly asks for the same entries. SQLite rows compare by value, including this
+        # user's stats. Copy the flat result before adding credits, availability and romanization.
+        self.playlist_song = lru_cache(maxsize=4096)(song)
 
     def _authenticate(self, db, p: Params) -> str:
         """The user an app password signs in, given with the user's name (u, with t and s or with p) or alone as an API key
@@ -1143,7 +1176,7 @@ class Api:
     def _playlist(self, db, r, entries: bool, unplayable: bool) -> dict:
         """unplayable: songs nothing can play count and come too (Params.missing)."""
         if entries:
-            songs = [song(s) for s in db.execute(
+            songs = [self.playlist_song(s).copy() for s in db.execute(
                 SONGS + " join playlist_entry e on e.track_id = t.id where e.playlist_id = ? and (? or t.source != 'missing') order by e.pos",
                 (r["id"], unplayable))]
             count, duration = len(songs), sum(s.get("duration", 0) for s in songs)
@@ -1460,10 +1493,9 @@ def routes(oasis) -> list[Route]:
                     return result
                 if p.missing:
                     result = api._unplayable(db, user, result)
-                if not p.missing or method in LIBRARY_LISTS:
-                    result = playable_only(result)
-                return respond(fmt, romanized(describe(db, result if p.oasis else plain(result)), p.get("romanization"),
-                                                     latin.curated(db) if p.get("romanization") in ("both", "latin") else None))
+                result = describe(db, result, api.details, oasis=p.oasis, playable_only=not p.missing or method in LIBRARY_LISTS)
+                mode = p.get("romanization")
+                return respond(fmt, romanized(result, mode, latin.curated(db) if mode in ("both", "latin") else None))
             except Fail as e:
                 return respond(fmt, {}, e)
             except upload.Refused as e:
