@@ -305,6 +305,7 @@ create table if not exists sign_in(  -- each user's sign-ins under way: Tidal's 
 create table if not exists answer(question text primary key, answer text not null, expires real not null);  -- see recommend.py's answer
 create table if not exists indexer_error(indexer int primary key, at real not null, error text not null);  -- each Prowlarr indexer's last failed search
 create table if not exists pace(service text primary key, next real not null, held real not null);  -- rate limits (see pace.py)
+create table if not exists pace_search(service text primary key, until real not null);
 """
 
 

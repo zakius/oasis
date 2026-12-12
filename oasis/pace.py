@@ -13,6 +13,7 @@ from contextlib import contextmanager
 path = None  # oasis's database, once the server or a worker opened it (server.Oasis)
 mine = sqlite3.connect(":memory:", check_same_thread=False, isolation_level=None)
 mine.execute("create table pace(service text primary key, next real not null, held real not null)")
+mine.execute("create table pace_search(service text primary key, until real not null)")
 lock = threading.Lock()
 
 
@@ -32,17 +33,27 @@ def store():
         db.close()
 
 
-def wait_turn(service: str, every: float):
-    """Waits for the service's next turn, every seconds after the one taken before. A turn is taken when it comes, not
-    ahead: one held meanwhile waits on."""
+def wait_turn(service: str, every: float, *, priority_until: float = 0):
+    """Wait for a turn, rechecking holds when it comes. The newest interactive search gets first refusal on the
+    next turn across all workers. Older prefixes still run and fill the cache. A dead worker loses its place at
+    the search deadline."""
     while True:
-        now = time.time()
         with store() as db:
+            now = time.time()
             next, held = db.execute("select next, held from pace where service = ?", (service,)).fetchone() or (0.0, 0.0)
-            if max(next, held) <= now:
-                db.execute("insert or replace into pace values (?, ?, ?)", (service, now + every, held))
-                return
-        time.sleep(max(next, held) - now)
+            ready = max(next, held)
+            if priority_until > now:
+                db.execute("insert into pace_search values (?, ?) on conflict(service) do update set until = max(until, excluded.until)",
+                           (service, priority_until))
+            if ready <= now:
+                row = db.execute("select until from pace_search where service = ?", (service,)).fetchone()
+                if not row or row[0] <= max(priority_until, now):
+                    db.execute("insert or replace into pace values (?, ?, ?)", (service, now + every, held))
+                    if row:
+                        db.execute("delete from pace_search where service = ?", (service,))
+                    return
+                ready = min(row[0], now + every)
+        time.sleep(ready - now)
 
 
 def take_turn(service: str, every: float, burst: int):
@@ -73,3 +84,4 @@ def forget():
     """This process's own limits start afresh (tests)."""
     with lock:
         mine.execute("delete from pace")
+        mine.execute("delete from pace_search")

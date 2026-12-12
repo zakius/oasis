@@ -16,6 +16,7 @@ from .text import fold
 
 USER_AGENT = "oasis/0.1 ( https://github.com/zakius/oasis )"
 GAP = 1.1
+FIND_WAIT = 3  # seconds an API search waits for MusicBrainz, enough for both an artist and an album lookup
 BACKOFF = (5, 15, 45)     # seconds every request waits after a 5xx, before each retry
 
 MB = "https://musicbrainz.org/ws/2/"
@@ -44,7 +45,7 @@ TYPES = ("Album", "EP", "Single")  # the primary types oasis wants and shows
 VIDEO_MEDIA = re.compile(r"video|^dvd$|blu-ray|hd-dvd|vhs|^s?vcd$|laserdisc|umd", re.I)  # medium formats; DVD-Audio is audio
 
 
-def get(url: str, db=None, keep: float = 0) -> dict:
+def get(url: str, db=None, keep: float = 0, *, priority_until: float = 0) -> dict:
     """The JSON at url. LookupError when MusicBrainz doesn't have it, OSError when it stays unreachable or busy.
     db and keep: an answer cached up to keep seconds ago is used, and a fresh one stored."""
     if db is not None and keep:
@@ -53,7 +54,7 @@ def get(url: str, db=None, keep: float = 0) -> dict:
             return json.loads(row[0])
     for backoff in (*BACKOFF, None):
         # Requests start GAP apart, but run side by side: one slow answer doesn't hold up a search someone waits on.
-        pace.wait_turn("musicbrainz", GAP)
+        pace.wait_turn("musicbrainz", GAP, priority_until=priority_until)
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"}),
                                         timeout=60) as response:
@@ -146,9 +147,9 @@ def pseudo_releases(artist: str, db=None) -> list[dict]:
     return pages(PSEUDO.replace("{}", artist, 1), "release", db, KEEP_CATALOGUE)
 
 
-def search(kind: str, query: str, db=None) -> list[dict]:
+def search(kind: str, query: str, db=None, *, priority_until: float = 0) -> list[dict]:
     """The best 25 of kind ('artist', 'release-group') matching the Lucene query."""
-    return get(SEARCH.format(kind, urllib.parse.quote(query)), db, KEEP_SEARCH).get(kind + "s") or []
+    return get(SEARCH.format(kind, urllib.parse.quote(query)), db, KEEP_SEARCH, priority_until=priority_until).get(kind + "s") or []
 
 
 def lucene(text: str) -> str:
@@ -162,7 +163,7 @@ def find(kind: str, text: str, db=None) -> list[dict]:
     if not words:
         return []
     path = "artist" if kind == "artist" else "release-group"
-    return search(path, " ".join(words), db)
+    return search(path, " ".join(words), db, priority_until=time.time() + FIND_WAIT)
 
 
 def releases_at(page: str, db=None) -> list[str]:

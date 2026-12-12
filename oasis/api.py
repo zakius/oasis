@@ -19,6 +19,7 @@ from starlette.routing import Route
 from . import accounts, acquire, artists, cover, lastfm, latin, lyrics, missing, mixes, musicbrainz, playlists, romanize, sources, tracks, transcode, translate, upload, youtube, ytm
 from .credits import credits_of, people
 from .db import as_user, set_stat
+from .musicbrainz import FIND_WAIT
 from .playlists import RADIO, is_radio, set_entries, touch
 from .recommend import PERIOD, PERIODS, SOURCES, STATIONS
 from .text import fold
@@ -66,8 +67,6 @@ ARTIST_ID_PARAMS = ("id", "artistId")
 MOVED_PARAMS = (*SONG_ID_PARAMS, "albumId", "artistId")
 FIND_FROM = 3  # characters a search needs before MusicBrainz is asked too
 YTM_SEARCH = 50  # YouTube Music songs a search asks for at most
-FIND_WAIT = 3  # seconds a search waits for MusicBrainz, from its start: free, it answers a search's two requests in about 2;
-               # busy (503) or behind other requests, in up to a minute
 SIMILAR_WAIT = 6  # seconds getSimilarSongs waits for its slowest source: YouTube Music answers in about 2, Last.fm in up to 6
 ANSWER_MORE = 2  # seconds an answer may take beyond what a task waits itself, to come back from a worker
 WARM = 3  # songs at the head of a radio or similar songs: the first from YouTube is readied before a client asks (youtube.warm)
