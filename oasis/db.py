@@ -488,10 +488,12 @@ def create(db: sqlite3.Connection):
         db.execute("drop trigger if exists song_revision_track_update")
         for table in ("track", "credit", "audio_pair"):
             for event in ("insert", "update", "delete"):
-                change = event
+                condition = ""
                 if table == "track" and event == "update":
-                    change = "update of ref, " + ", ".join(SONG_DETAIL_COLUMNS)
-                db.execute(f"create trigger if not exists song_revision_{table}_{event} after {change} on {table} "
+                    # Seeing an unchanged stream again still runs tracks.remember's upsert.
+                    fields = ("ref", *SONG_DETAIL_COLUMNS)
+                    condition = "when " + " or ".join(f"old.{k} is not new.{k}" for k in fields)
+                db.execute(f"create trigger if not exists song_revision_{table}_{event} after {event} on {table} {condition} "
                            "begin update song_revision set revision = revision + 1; end")
     db.execute("create index if not exists track_release on track(mb_release)")
     db.execute("create index if not exists track_group on track(mb_release_group)")
