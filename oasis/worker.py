@@ -117,7 +117,9 @@ class Worker:
     def execute(self, task: dict):
         db = self.connect()
         try:
-            if job := self.jobs.get(task["kind"]):
+            # A one-off lookup can share a name with a periodic job. Only periodic jobs have a lane.
+            if task["lane"] is not None:
+                job = self.jobs[task["kind"]]
                 wait = job.every
                 try:
                     found = job.step()

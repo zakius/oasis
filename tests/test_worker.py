@@ -90,6 +90,20 @@ def test_a_worker_runs_tasks_and_hands_back_their_results_and_errors(tmp_path):
         worker.stop()
 
 
+def test_one_off_task_and_periodic_job_with_the_same_name(tmp_path):
+    db = connect(tmp_path / "oasis.db")
+    runs = []
+    job = Job("work", lambda: runs.append("periodic"), 60)
+    worker = Worker(lambda: connect(tmp_path / "oasis.db"), [job], {"work": lambda n: n + 1})
+    tasks.schedule(db, [job])
+    task = tasks.add(db, "work", {"n": 2}, priority=tasks.INTERACTIVE)
+    worker.execute(tasks.claim(db, worker.id, ["work"]))
+    assert db.execute("select result from task where id = ?", (task,)).fetchone()[0] == "3"
+    worker.execute(tasks.claim(db, worker.id, ["work"]))
+    assert runs == ["periodic"]
+    assert tasks.claim(db, worker.id, ["work"]) is None
+
+
 def count_runs(path, name, runs, seconds):
     """A worker process with one job, woken now and then by the test: each run is logged to runs, with its start and end."""
     def step():
