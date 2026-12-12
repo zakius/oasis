@@ -95,6 +95,16 @@ def test_playlists(client):
     assert call(client, "getPlaylists")["playlists"]["playlist"] == []
 
 
+def test_playlist_reread_reflects_stats_and_track_edits(client):
+    song = ids_by_title(client)["One"]
+    playlist = call(client, "createPlaylist", name="Mix", songId=song["id"])["playlist"]
+    assert "starred" not in playlist["entry"][0]
+    call(client, "star", id=song["id"])
+    assert call(client, "getPlaylist", id=playlist["id"])["playlist"]["entry"][0]["starred"]
+    client.app.state.oasis.connect().execute("update track set title = 'Renamed' where id = ?", (song["id"],))
+    assert call(client, "getPlaylist", id=playlist["id"])["playlist"]["entry"][0]["title"] == "Renamed"
+
+
 def test_xml_format(client):
     root = ElementTree.fromstring(call(client, "getGenres", fmt="xml").content)
     assert root.tag == NS + "subsonic-response" and root.get("status") == "ok"

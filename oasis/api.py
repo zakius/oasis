@@ -6,6 +6,7 @@ import logging
 import re
 import time
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import parse_qsl
 from xml.etree.ElementTree import Element, tostring
@@ -523,6 +524,9 @@ class Api:
     def __init__(self, oasis):
         self.oasis = oasis
         self.details = SongDetails()
+        # Playlist sync repeatedly asks for the same entries. SQLite rows compare by value, including this
+        # user's stats. Copy the flat result before adding credits, availability and romanization.
+        self.playlist_song = lru_cache(maxsize=4096)(song)
 
     def _authenticate(self, db, p: Params) -> str:
         """The user an app password signs in, given with the user's name (u, with t and s or with p) or alone as an API key
@@ -1172,7 +1176,7 @@ class Api:
     def _playlist(self, db, r, entries: bool, unplayable: bool) -> dict:
         """unplayable: songs nothing can play count and come too (Params.missing)."""
         if entries:
-            songs = [song(s) for s in db.execute(
+            songs = [self.playlist_song(s).copy() for s in db.execute(
                 SONGS + " join playlist_entry e on e.track_id = t.id where e.playlist_id = ? and (? or t.source != 'missing') order by e.pos",
                 (r["id"], unplayable))]
             count, duration = len(songs), sum(s.get("duration", 0) for s in songs)
