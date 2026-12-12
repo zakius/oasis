@@ -169,15 +169,6 @@ def song(r) -> dict:
     })
 
 
-def playable_only(value):
-    """value without the songs nothing can play, for clients that didn't ask for them (Params.missing)."""
-    if isinstance(value, dict):
-        return {k: playable_only(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [playable_only(v) for v in value if not (isinstance(v, dict) and v.get("playable") is False)]
-    return value
-
-
 def with_hidden(old: list[tuple[str, bool]], new: list[str]) -> list[str]:
     """A playlist's new entries from a client, with the entries it doesn't see (entries_of) kept: each after the song
     it followed, if still there, else at the end. old: the entries as (track id, hidden)."""
@@ -245,30 +236,27 @@ OASIS_FIELDS = {"oasisWanted", "oasisWantedError", "oasisMix", "oasisShelf", "oa
                 "oasisMachineTranslation"}
 
 
-def plain(value):
-    """value without the oasis extension's fields, for clients that didn't ask for them."""
-    if isinstance(value, dict):
-        return {k: plain(v) for k, v in value.items() if k not in OASIS_FIELDS}
-    return [plain(v) for v in value] if isinstance(value, list) else value
-
-
-def describe(db, payload: dict) -> dict:
-    """Adds to every song and album in a response what OpenSubsonic clients show beyond the basics: each artist and
-    album artist with their own id, the other contributors by role, ISRCs, labels, release types and genres."""
+def describe(db, payload: dict, *, oasis: bool, playable_only: bool) -> dict:
+    """Filter the response for the client's extensions while collecting songs and albums to describe. Songs
+    have no nested fields until describe_songs adds credits and genres."""
     songs, albums = [], []
 
     def walk(value):
-        if isinstance(value, dict):
-            if value.get("mediaType") == "song":
-                songs.append(value)
-            elif value.get("isDir") and str(value.get("id", "")).startswith(IDS["album"]):
-                albums.append(value)
-            for v in value.values():
-                walk(v)
-        elif isinstance(value, list):
-            for v in value:
-                walk(v)
-    walk(payload)
+        if isinstance(value, list):
+            return [walk(v) for v in value if not (playable_only and isinstance(v, dict) and v.get("playable") is False)]
+        if not isinstance(value, dict):
+            return value
+        if value.get("mediaType") == "song":
+            if not oasis:
+                value = {k: v for k, v in value.items() if k not in OASIS_FIELDS}
+            songs.append(value)
+            return value
+        value = {k: walk(v) for k, v in value.items() if oasis or k not in OASIS_FIELDS}
+        if value.get("isDir") and str(value.get("id", "")).startswith(IDS["album"]):
+            albums.append(value)
+        return value
+
+    payload = walk(payload)
     if songs:
         describe_songs(db, songs)
     if albums:
@@ -1459,10 +1447,9 @@ def routes(oasis) -> list[Route]:
                     return result
                 if p.missing:
                     result = api._unplayable(db, user, result)
-                if not p.missing or method in LIBRARY_LISTS:
-                    result = playable_only(result)
-                return respond(fmt, romanized(describe(db, result if p.oasis else plain(result)), p.get("romanization"),
-                                                     latin.curated(db) if p.get("romanization") in ("both", "latin") else None))
+                result = describe(db, result, oasis=p.oasis, playable_only=not p.missing or method in LIBRARY_LISTS)
+                mode = p.get("romanization")
+                return respond(fmt, romanized(result, mode, latin.curated(db) if mode in ("both", "latin") else None))
             except Fail as e:
                 return respond(fmt, {}, e)
             except upload.Refused as e:
