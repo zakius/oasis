@@ -268,6 +268,10 @@ def describe(db, payload: dict, *, oasis: bool, playable_only: bool) -> dict:
 ARTIST_TEXT = ("artist", "albumArtist", "displayArtist", "displayAlbumArtist")
 
 
+def song_artists(song):
+    return [*song.get("artists", []), *song.get("albumArtists", []), *(c["artist"] for c in song.get("contributors", []))]
+
+
 def respell(db, payload):
     """Artist names in a response under the spelling their artist is shown with (artists.unify), also within
     'A, B' and 'A feat. B'."""
@@ -284,6 +288,14 @@ def respell(db, payload):
 
     def walk(value):
         if isinstance(value, dict):
+            if value.get("mediaType") == "song":
+                for k in ARTIST_TEXT:
+                    if k in value:
+                        value[k] = spelled(value[k])
+                for a in song_artists(value):
+                    if str(a.get("id", "")).startswith(IDS["artist"]):
+                        a["name"] = spelled(a["name"])
+                return
             for k, v in value.items():
                 if isinstance(v, str) and (k in ARTIST_TEXT or k == "name" and str(value.get("id", "")).startswith(IDS["artist"])):
                     value[k] = spelled(v)
@@ -381,7 +393,7 @@ def romanized(payload: dict, mode: str | None, curated=None) -> dict:
             put(value, "album", title, artist, title_of=True)
             for field in ("artist", "displayArtist", "displayAlbumArtist", "displayComposer"):
                 put(value, field, title, album)
-            for a in [*value.get("artists", []), *value.get("albumArtists", []), *(c["artist"] for c in value.get("contributors", []))]:
+            for a in song_artists(value):
                 put(a, "name", title, album)
             return
         if key == "release" and "track" in value:  # lookupDisc's
