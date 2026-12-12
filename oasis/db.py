@@ -482,6 +482,8 @@ def create(db: sqlite3.Connection):
     # The library's albums and artists, listed without reading the streaming tracks beside them (api.py's ALBUMS and ARTISTS)
     db.execute("create index if not exists track_library_album on track(library, album_id)")
     db.execute("create index if not exists track_library_artist on track(library, artist_id)")
+    # Paged song lists otherwise sort the entire library for every page. Keep track_library_artist's order for ties.
+    db.execute("create index if not exists track_library_song on track(library, album_artist, album, disc_no, track_no, artist_id) where library = 1")
 
 
 # What a database from any older oasis needs, in order, each time a process first connects to it; each step does
