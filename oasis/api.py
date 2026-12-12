@@ -19,7 +19,7 @@ from starlette.routing import Route
 
 from . import accounts, acquire, artists, cover, lastfm, latin, lyrics, missing, mixes, musicbrainz, playlists, romanize, sources, tracks, transcode, translate, upload, youtube, ytm
 from .credits import credits_of, people
-from .db import as_user, set_stat
+from .db import SONG_DETAIL_COLUMNS, as_user, set_stat
 from .musicbrainz import FIND_WAIT
 from .playlists import RADIO, is_radio, set_entries, touch
 from .recommend import PERIOD, PERIODS, SOURCES, STATIONS
@@ -354,7 +354,7 @@ def song_details(db, ids: list[str]) -> dict[str, dict]:
     """Artists and album artists with their own ids, other contributors by role, composers, ISRCs and genres."""
     details = {}
     credits = credits_of(db, ids)
-    tracks = {r["id"]: r for r in db.execute(f"select id, isrc, genres, genre, mb_recording, album_artist, album_by, artist_id from track "
+    tracks = {r["id"]: r for r in db.execute(f"select {', '.join(SONG_DETAIL_COLUMNS)} from track "
                                               f"where id in ({','.join('?' * len(ids))})", ids)}
     for id in ids:
         s = details[id] = {}

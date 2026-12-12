@@ -27,6 +27,19 @@ def reopened(db, path):
     return database.connect(again)
 
 
+def test_song_revision_trigger_picks_up_new_detail_columns(tmp_path):
+    path = tmp_path / "old.db"
+    db = database.connect(path)
+    db.execute("insert into track(id, source, ref) values ('tr-1', 'local', '/a.mp3')")
+    db.execute("drop trigger song_revision_track_update")
+    db.execute("create trigger song_revision_track_update after update of ref on track "
+               "begin update song_revision set revision = revision + 1; end")
+    db = reopened(db, path)
+    before = db.execute("select revision from song_revision").fetchone()[0]
+    db.execute("update track set isrc = 'NEW'")
+    assert db.execute("select revision from song_revision").fetchone()[0] == before + 1
+
+
 def test_database_from_an_older_oasis_gains_new_columns(tmp_path):
     path = older(tmp_path / "old.db", "18b9e5e", "insert into track(id, source, ref, title) values ('tr-1', 'local', '/a.mp3', 'Old')",
                  "insert into playlist(name, owner, created, changed) values ('Mine', 'admin', 0, 0)")

@@ -474,19 +474,25 @@ def migrate(db: sqlite3.Connection):
     current.close()
 
 
+# The track fields cached by api.song_details. credits_of also uses ref to find other releases of the same audio.
+SONG_DETAIL_COLUMNS = ("id", "isrc", "genres", "genre", "mb_recording", "album_artist", "album_by", "artist_id")
+
+
 def create(db: sqlite3.Connection):
     """SCHEMA's tables, with the columns an older oasis's lack (migrate) and the indexes on those."""
     db.executescript(SCHEMA)
     migrate(db)
     # A worker may change the tracks or their shared performance credits. Invalidate API caches in the same commit.
-    for table in ("track", "credit", "audio_pair"):
-        for event in ("insert", "update", "delete"):
-            change = event
-            if table == "track" and event == "update":
-                # Only what song_details and credits_of read. Enrichment updates credits_at even on a miss.
-                change = "update of id, ref, isrc, genres, genre, mb_recording, album_artist, album_by, artist_id"
-            db.execute(f"create trigger if not exists song_revision_{table}_{event} after {change} on {table} "
-                       "begin update song_revision set revision = revision + 1; end")
+    with transaction(db):
+        # Replace this trigger atomically when a new server starts with a different set of cached fields.
+        db.execute("drop trigger if exists song_revision_track_update")
+        for table in ("track", "credit", "audio_pair"):
+            for event in ("insert", "update", "delete"):
+                change = event
+                if table == "track" and event == "update":
+                    change = "update of ref, " + ", ".join(SONG_DETAIL_COLUMNS)
+                db.execute(f"create trigger if not exists song_revision_{table}_{event} after {change} on {table} "
+                           "begin update song_revision set revision = revision + 1; end")
     db.execute("create index if not exists track_release on track(mb_release)")
     db.execute("create index if not exists track_group on track(mb_release_group)")
     db.execute("create index if not exists track_recording on track(mb_recording)")  # songs nothing can play, by their recording
