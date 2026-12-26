@@ -1444,7 +1444,7 @@ class Api:
 
 
 def respond(fmt: str, payload: dict, error: Fail | None = None) -> Response:
-    body = {"status": "failed" if error else "ok", "version": VERSION, "type": "oasis", "serverVersion": "0.1.0",
+    body = {"status": "failed" if error else "ok", "version": VERSION, "type": "oasis", "serverVersion": "0.1.1",
             "openSubsonic": True, **payload}
     if error:
         body["error"] = {"code": error.code, "message": error.message, **error.extra}
