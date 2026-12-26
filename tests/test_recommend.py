@@ -263,6 +263,37 @@ def test_a_song_on_an_album_and_its_single_stays_on_both(client, ytm, monkeypatc
     assert counts["Track 2"] == 1
 
 
+def test_a_youtube_single_lists_the_librarys_own_copies_of_its_songs(client, ytm, monkeypatch):
+    beta = next(a for i in call(client, "getArtists")["artists"]["index"] for a in i["artist"] if a["name"] == "Beta")
+    monkeypatch.setattr(ytm, "artist", lambda name: {"name": "Beta", "description": None, "image": None, "songs": None, "releases": [
+        {"browse_id": "MPREb_single", "title": "Two", "year": 2003, "type": "single", "cover": None}]}, raising=False)
+    monkeypatch.setattr(ytm, "album", lambda browse_id: [
+        song(item(v, t, artist="Beta", album="Two", album_id=browse_id, duration=2)) | {"track_no": n} for v, t, n in (("two-yt", "Two", 1), ("one-yt", "One", 2))])
+    call(client, "getArtist", id=beta["id"])
+    fetched(client, "select 1 from ytm_artist where artist_id = ?", beta["id"])
+    listed = next(a for a in call(client, "getArtist", id=beta["id"])["artist"]["album"] if a["name"] == "Two")
+    single = call(client, "getAlbum", id=listed["id"])["album"]
+    assert single["name"] == "Two" and single["songCount"] == 2
+    assert [(s["id"], s["track"]) for s in single["song"]] == [(song_id(client, "Two"), 1), (song_id(client, "One"), 2)]
+    first = call(client, "getAlbum", id=single["song"][0]["albumId"])["album"]
+    assert first["name"] == "First" and {"One", "Two"} <= set(titles(first["song"]))  # the files stay on their own album
+
+
+def test_a_youtube_release_whose_songs_cant_be_fetched_still_shows_its_info(client, ytm, monkeypatch):
+    beta = next(a for i in call(client, "getArtists")["artists"]["index"] for a in i["artist"] if a["name"] == "Beta")
+    monkeypatch.setattr(ytm, "artist", lambda name: {"name": "Beta", "description": None, "image": None, "songs": None, "releases": [
+        {"browse_id": "MPREb_single", "title": "A Single", "year": 2003, "type": "single", "cover": "https://img/single"}]}, raising=False)
+    def unavailable(browse_id):
+        raise OSError("YouTube Music is down")
+    monkeypatch.setattr(ytm, "album", unavailable)
+    call(client, "getArtist", id=beta["id"])
+    fetched(client, "select 1 from ytm_artist where artist_id = ?", beta["id"])
+    listed = next(a for a in call(client, "getArtist", id=beta["id"])["artist"]["album"] if a["name"] == "A Single")
+    album = call(client, "getAlbum", id=listed["id"])["album"]
+    assert (album["name"], album["artist"], album["year"], album["coverArt"]) == ("A Single", "Beta", 2003, listed["id"])
+    assert album["songCount"] == 0 and not album.get("song")
+
+
 def test_search_lists_youtube_artists_and_albums_after_the_librarys(client):
     found = call(client, "search3", query="gamma")["searchResult3"]
     assert [a["name"] for a in found["artist"]] == ["Gamma"] and [a["name"] for a in found["album"]] == ["Far Away"]

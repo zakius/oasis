@@ -193,8 +193,9 @@ class YouTubeCatalogue:
             return False
         with transaction(db):
             ids = [remember_song(db, song) for song in songs]
-            db.executemany("insert or replace into album_track select ?, id, ?, ? from track where id = ? and source = 'ytm'",
-                           [(album_id, song.get("disc_no"), song.get("track_no"), id) for id, song in zip(ids, songs)])
+            # A song the library has as a file, or knows from another service, is listed too, under that track's id.
+            db.executemany("insert or replace into album_track(album_id, track_id, disc_no, track_no) values (?, ?, ?, ?)",
+                           [(album_id, id, song.get("disc_no"), song.get("track_no")) for id, song in zip(ids, songs)])
             if release:  # file this album's own songs under the artist page's album, whatever spelling YouTube credits them with
                 db.executemany("update track set album_id = ?, artist_id = ? where id = ? and source = 'ytm' and ytm_album = ?",
                                [(album_id, release["artist_id"], id, browse_id) for id in ids])
