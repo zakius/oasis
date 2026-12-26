@@ -717,11 +717,11 @@ class Api:
             songs = self._album_songs(db, id)
         if found := self._library_album(db, id, songs):
             return found
-        release = db.execute("select * from ytm_release where album_id = ?", (id,)).fetchone()
-        if not (release and songs):
-            raise Fail(NOT_FOUND, "Data not found")
-        # Every song of this one (a single, usually) is on another album too.
-        return {"album": {**self._release_album(release, songs[0]["artist"], len(songs), sum(x.get("duration", 0) for x in songs)), "song": songs}}
+        # None of its songs are filed under it: they are on other albums too (a single, usually), or YouTube Music didn't
+        # give them. What the artist's page says of it is shown either way.
+        release = required(db.execute("select * from ytm_release where album_id = ?", (id,)).fetchone())
+        owner = artist_row(db, release["artist_id"])
+        return {"album": {**self._release_album(release, owner and owner["name"], len(songs), sum(x.get("duration", 0) for x in songs)), "song": songs}}
 
     def _library_album(self, db, id, songs):
         r = album_row(db, id)
